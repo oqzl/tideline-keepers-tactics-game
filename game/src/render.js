@@ -9,6 +9,8 @@ import { COLS, ROWS, LIGHTHOUSE_TILE } from './config.js';
 import {
   heightAt, isFlooded, willFloodNext, turnOrder, activeUnit, roundsUntilTide,
 } from './engine.js';
+import { spriteFor } from './sprites.js';
+import { shakeOffset, flashAlpha, lungeOffset, easeOutBack } from './effects.js';
 
 export const VIEW_WIDTH = 1200;
 export const VIEW_HEIGHT = 760;
@@ -91,11 +93,13 @@ function drawHeader(ctx, state, view) {
     ctx.lineWidth = i === 0 ? 3 : 1.5;
     ctx.strokeStyle = i === 0 ? '#ffd94d' : SIDE_COLOR[u.side];
     ctx.stroke();
-    ctx.fillStyle = '#10151c';
-    ctx.font = '700 12px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(u.title[0], cx, cy + 1);
-    ctx.textAlign = 'left';
+    // The chip carries the unit's own pixel sprite, not a letter, so the
+    // order bar reads in the same art as the board.
+    const spr = spriteFor(u.cls);
+    const sh = i === 0 ? 26 : 21;
+    const sw = sh * (spr.w / spr.h);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(spr.canvas, cx - sw / 2, cy - sh / 2 - 1, sw, sh);
   });
 
   // Round and tide readout, with the surge warning the plan depends on.
@@ -143,12 +147,19 @@ function drawTileBase(ctx, state, x, y, view) {
     }
   } else if (willFloodNext(state, x, y)) {
     // The warning the whole game turns on: amber hatch and a surge mark on
-    // every tile the next tide will take, shown a full cycle ahead.
-    ctx.fillStyle = `rgba(255, 140, 40, ${0.16 + 0.07 * Math.sin(view.time * 0.12)})`;
+    // every tile the next tide will take, shown a full cycle ahead. The
+    // pulse breathes on view.time (two insets beating against each other)
+    // so a frozen screenshot scene still shows the warning at full read.
+    const pulse = 0.5 + 0.5 * Math.sin(view.time * 0.12);
+    ctx.fillStyle = `rgba(255, 140, 40, ${0.15 + 0.13 * pulse})`;
     ctx.fillRect(px, py, TILE, TILE);
     ctx.strokeStyle = '#ff8c28';
     ctx.lineWidth = 2.5;
     ctx.strokeRect(px + 2, py + 2, TILE - 4, TILE - 4);
+    ctx.strokeStyle = `rgba(255, 190, 90, ${0.35 + 0.55 * pulse})`;
+    ctx.lineWidth = 1.5;
+    const inset = 6 + Math.round(pulse * 3);
+    ctx.strokeRect(px + inset, py + inset, TILE - inset * 2, TILE - inset * 2);
     ctx.fillStyle = '#ff8c28';
     ctx.font = '700 15px system-ui, sans-serif';
     ctx.textAlign = 'center';
@@ -157,24 +168,19 @@ function drawTileBase(ctx, state, x, y, view) {
   }
 }
 
-function drawLighthouse(ctx) {
+function drawLighthouse(ctx, view) {
   const { x, y } = tileCenter(LIGHTHOUSE_TILE.x, LIGHTHOUSE_TILE.y);
-  ctx.fillStyle = '#e8e2d2';
-  ctx.beginPath();
-  ctx.moveTo(x - 9, y + 16);
-  ctx.lineTo(x - 6, y - 12);
-  ctx.lineTo(x + 6, y - 12);
-  ctx.lineTo(x + 9, y + 16);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = '#c4452c';
-  ctx.fillRect(x - 7, y - 2, 14, 6);
-  ctx.fillStyle = '#2b2f36';
-  ctx.fillRect(x - 6, y - 20, 12, 8);
-  ctx.fillStyle = '#ffd94d';
-  ctx.beginPath();
-  ctx.arc(x, y - 16, 3.5, 0, Math.PI * 2);
-  ctx.fill();
+  const spr = spriteFor('lighthouse');
+  // A soft halo behind the lamp, breathing on view.time, then the pixel
+  // tower itself, footed on its tile and standing proud of the top edge.
+  const glow = 15 + Math.sin(view.time * 0.08) * 3;
+  const grad = ctx.createRadialGradient(x, y - 26, 2, x, y - 26, glow + 14);
+  grad.addColorStop(0, 'rgba(255, 217, 77, 0.5)');
+  grad.addColorStop(1, 'rgba(255, 217, 77, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(x - glow - 16, y - 26 - glow - 16, (glow + 16) * 2, (glow + 16) * 2);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(spr.canvas, x - spr.w / 2, y + TILE / 2 - 4 - spr.h);
 }
 
 function drawHighlights(ctx, view) {
@@ -219,81 +225,33 @@ function drawHighlights(ctx, view) {
   }
 }
 
-// One unit, drawn from shapes: a cloaked keeper or a crackling spirit, each
-// class with its own silhouette so the board reads without any text.
+// One unit, drawn as its pixel sprite from sprites.js: a cloaked keeper
+// or a storm spirit, each class with its own silhouette and palette so the
+// board reads without any text. Storm spirits hover (a slow bob, no feet
+// on the rock); keepers stand, breathing a single pixel. A unit that was
+// just struck flashes its white silhouette, and one that just struck
+// lunges toward its target — both read from view.fx, both visual only.
 function drawUnitFigure(ctx, unit, cx, cy, view) {
-  const color = CLASS_COLOR[unit.cls];
-  const bob = unit.side === 'storm' ? Math.sin(view.time * 0.15 + unit.id) * 2.5 : 0;
-  const y = cy + bob;
+  const spr = spriteFor(unit.cls);
+  const fx = view.fx;
+  const lunge = fx ? lungeOffset(fx, unit.id) : { x: 0, y: 0 };
+  const bob = unit.side === 'storm'
+    ? Math.sin(view.time * 0.15 + unit.id) * 2.5
+    : Math.sin(view.time * 0.07 + unit.id * 1.7) * 1;
+  const x = cx + lunge.x;
+  const groundY = cy + 26 + lunge.y;
   ctx.fillStyle = 'rgba(0,0,0,0.3)';
   ctx.beginPath();
   ctx.ellipse(cx, cy + 24, 16, 5, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.lineWidth = 2.5;
-  if (unit.silhouette === 'sword' || unit.silhouette === 'bow' || unit.silhouette === 'spear' || unit.silhouette === 'lantern') {
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(cx, y - 22);
-    ctx.lineTo(cx + 13, y + 20);
-    ctx.lineTo(cx - 13, y + 20);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#f2d5b8';
-    ctx.beginPath();
-    ctx.arc(cx, y - 16, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#20242a';
-    if (unit.silhouette === 'sword') {
-      ctx.beginPath(); ctx.moveTo(cx + 8, y + 8); ctx.lineTo(cx + 19, y - 10); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx + 13, y - 2); ctx.lineTo(cx + 19, y + 3); ctx.stroke();
-    } else if (unit.silhouette === 'bow') {
-      ctx.beginPath(); ctx.arc(cx + 13, y - 2, 11, -1.2, 1.2); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(cx + 17, y - 12); ctx.lineTo(cx + 17, y + 8); ctx.stroke();
-    } else if (unit.silhouette === 'spear') {
-      ctx.beginPath(); ctx.moveTo(cx + 10, y + 16); ctx.lineTo(cx + 15, y - 20); ctx.stroke();
-      ctx.fillStyle = '#cfd8e3';
-      ctx.beginPath(); ctx.moveTo(cx + 15, y - 26); ctx.lineTo(cx + 11, y - 17); ctx.lineTo(cx + 19, y - 17); ctx.closePath(); ctx.fill();
-    } else {
-      ctx.strokeStyle = '#ffd94d';
-      ctx.beginPath(); ctx.arc(cx + 14, y + 2, 6 + Math.sin(view.time * 0.2) * 1, 0, Math.PI * 2); ctx.stroke();
-      ctx.fillStyle = 'rgba(255, 217, 77, 0.5)';
-      ctx.beginPath(); ctx.arc(cx + 14, y + 2, 3.5, 0, Math.PI * 2); ctx.fill();
-    }
-  } else if (unit.silhouette === 'wisp') {
-    ctx.fillStyle = color;
-    ctx.beginPath(); ctx.arc(cx, y - 2, 14, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath();
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2 + view.time * 0.03;
-      ctx.moveTo(cx + Math.cos(a) * 12, y - 2 + Math.sin(a) * 12);
-      ctx.lineTo(cx + Math.cos(a) * 19, y - 2 + Math.sin(a) * 19);
-    }
-    ctx.strokeStyle = color; ctx.stroke();
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(cx - 5, y - 4, 3, 0, Math.PI * 2); ctx.arc(cx + 5, y - 4, 3, 0, Math.PI * 2); ctx.fill();
-  } else if (unit.silhouette === 'spark') {
-    ctx.fillStyle = '#eef1f4';
-    ctx.beginPath(); ctx.arc(cx - 6, y + 6, 10, 0, Math.PI * 2); ctx.arc(cx + 7, y + 6, 9, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(cx + 3, y - 24); ctx.lineTo(cx - 7, y - 4); ctx.lineTo(cx - 1, y - 4);
-    ctx.lineTo(cx - 4, y + 10); ctx.lineTo(cx + 8, y - 8); ctx.lineTo(cx + 2, y - 8);
-    ctx.closePath(); ctx.fill();
-  } else { // brute: a walking thunderhead, twice the presence of the others
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(cx - 12, y - 6, 14, 0, Math.PI * 2);
-    ctx.arc(cx + 4, y - 14, 18, 0, Math.PI * 2);
-    ctx.arc(cx + 15, y - 2, 12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillRect(cx - 20, y - 8, 44, 16);
-    ctx.strokeStyle = 'rgba(160, 200, 240, 0.8)';
-    ctx.lineWidth = 1.5;
-    for (let i = -1; i <= 1; i++) {
-      ctx.beginPath(); ctx.moveTo(cx + i * 12, y + 12); ctx.lineTo(cx + i * 12 - 3, y + 20); ctx.stroke();
-    }
-    ctx.fillStyle = '#ff5147';
-    ctx.beginPath(); ctx.arc(cx - 6, y - 6, 3, 0, Math.PI * 2); ctx.arc(cx + 8, y - 6, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(spr.canvas, Math.round(x - spr.w / 2), Math.round(groundY - spr.h + bob));
+  const alpha = fx ? flashAlpha(fx, unit.id) : 0;
+  if (alpha > 0) {
+    const white = spriteFor(unit.cls, true);
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(white.canvas, Math.round(x - white.w / 2), Math.round(groundY - white.h + bob));
+    ctx.globalAlpha = 1;
   }
 }
 
@@ -464,7 +422,7 @@ function drawFooter(ctx, state) {
   ctx.font = '13px system-ui, sans-serif';
   ctx.fillStyle = '#bcd3e4';
   ctx.fillText('Click a blue tile to step, then a marked spirit to strike. W: wait. R: restart.', x + 16, y + 50);
-  ctx.fillText('Keyboard: arrows move the gold cursor, Enter acts, Esc returns to the keeper.', x + 16, y + 72);
+  ctx.fillText('Keyboard: arrows move the gold cursor, Enter acts, Esc returns to the keeper. M: sound on/off.', x + 16, y + 72);
   ctx.fillStyle = '#ff9d5c';
   ctx.fillText('Amber rock floods at the next tide — standing in the surge costs 4 HP.', x + 16, y + 94);
 }
@@ -472,24 +430,77 @@ function drawFooter(ctx, state) {
 function drawFloaters(ctx, view) {
   for (const f of view.floaters) {
     const { x, y } = tileCenter(f.x, f.y);
+    // Number pops: in with an easeOutBack overshoot, up and out over a
+    // second, with a dark outline so the number reads over any tile.
+    const pop = easeOutBack(Math.min(1, f.age / 9));
+    const size = Math.max(8, Math.round(19 * pop));
     ctx.globalAlpha = Math.max(0, 1 - f.age / 60);
-    ctx.fillStyle = f.color;
-    ctx.font = '700 19px system-ui, sans-serif';
+    ctx.font = `700 ${size}px system-ui, sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText(f.text, x, y - 34 - f.age * 0.7);
+    const fy = y - 34 - f.age * 0.7;
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(8, 16, 24, 0.85)';
+    ctx.strokeText(f.text, x, fy);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, x, fy);
     ctx.textAlign = 'left';
     ctx.globalAlpha = 1;
   }
 }
 
+// Pixel-square particles from effects.js: sparks off a hit, spray off a
+// splash, embers off a kill. Hard squares, like the sprites.
+function drawParticles(ctx, view) {
+  if (!view.fx) return;
+  for (const p of view.fx.particles) {
+    ctx.globalAlpha = Math.max(0, 1 - p.age / p.life);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// The surge, in the frames right after the tide rises: a foam-fronted
+// band of sea sweeping up the board from the south edge. Driven purely by
+// fx.surgeAge, so it plays once per rise and is gone by the next turn.
+function drawSurge(ctx, view) {
+  const fx = view.fx;
+  if (!fx || fx.surgeAge > 42) return;
+  const k = fx.surgeAge / 42;
+  const frontY = BOARD_Y + ROWS * TILE + 30 - k * (ROWS * TILE + 60);
+  const grad = ctx.createLinearGradient(0, frontY, 0, BOARD_Y + ROWS * TILE);
+  grad.addColorStop(0, 'rgba(120, 200, 245, 0)');
+  grad.addColorStop(0.25, 'rgba(46, 130, 190, 0.4)');
+  grad.addColorStop(1, 'rgba(28, 96, 160, 0.55)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(BOARD_X, frontY, COLS * TILE, BOARD_Y + ROWS * TILE - frontY);
+  ctx.strokeStyle = `rgba(230, 248, 255, ${0.85 * (1 - k * 0.5)})`;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let x = BOARD_X; x <= BOARD_X + COLS * TILE; x += 16) {
+    const yy = frontY + Math.sin(x * 0.05 + view.time * 0.3) * 3;
+    if (x === BOARD_X) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
+  }
+  ctx.stroke();
+}
+
 function drawEndOverlay(ctx, state, view) {
-  ctx.fillStyle = 'rgba(5, 14, 24, 0.72)';
+  // The banner lands with an easeOutBack pop and the dim fades in under
+  // it; a frozen victory scene (bannerAge long past) shows the rest state.
+  const age = view.fx ? view.fx.bannerAge : 999;
+  ctx.fillStyle = `rgba(5, 14, 24, ${0.72 * Math.min(1, age / 16)})`;
   ctx.fillRect(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
   const won = state.winner === 'keepers';
+  const scale = easeOutBack(Math.min(1, age / 18));
+  ctx.save();
+  ctx.translate(VIEW_WIDTH / 2, 282);
+  ctx.scale(scale, scale);
   ctx.textAlign = 'center';
   ctx.fillStyle = won ? '#ffd94d' : '#ff7a6b';
   ctx.font = '700 64px Georgia, serif';
-  ctx.fillText(won ? 'THE LIGHT HOLDS' : 'THE LIGHT GOES OUT', VIEW_WIDTH / 2, 300);
+  ctx.fillText(won ? 'THE LIGHT HOLDS' : 'THE LIGHT GOES OUT', 0, 18);
+  ctx.restore();
+  ctx.textAlign = 'center';
   ctx.fillStyle = '#eaf3fa';
   ctx.font = '19px Georgia, serif';
   const survivors = state.units.filter((u) => u.side === 'keeper' && u.alive).length;
@@ -505,18 +516,27 @@ function drawEndOverlay(ctx, state, view) {
   ctx.textAlign = 'left';
 }
 
-// The one entry point: paint the whole frame for the given view.
+// The one entry point: paint the whole frame for the given view. The
+// world is painted through the trauma shake's camera offset (visual only
+// — the offset never touches a tile, a unit or a click); the end banner
+// is painted unshaken so the result lands steady.
 export function drawScene(ctx, state, view) {
   drawSea(ctx, view);
+  const off = view.fx ? shakeOffset(view.fx) : { x: 0, y: 0 };
+  ctx.save();
+  ctx.translate(off.x, off.y);
   drawHeader(ctx, state, view);
   for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTileBase(ctx, state, x, y, view);
   drawHighlights(ctx, view);
-  drawLighthouse(ctx);
+  drawSurge(ctx, view);
+  drawLighthouse(ctx, view);
   const sorted = [...state.units].filter((u) => u.alive).sort((a, b) => a.y - b.y);
   for (const u of sorted) drawUnit(ctx, state, u, view);
+  drawParticles(ctx, view);
   drawFloaters(ctx, view);
   drawPanel(ctx, state, view);
   drawLog(ctx, state);
   drawFooter(ctx, state);
+  ctx.restore();
   if (state.winner) drawEndOverlay(ctx, state, view);
 }

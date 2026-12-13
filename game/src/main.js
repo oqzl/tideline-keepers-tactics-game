@@ -6,16 +6,21 @@
 import {
   createGame, activeUnit, advanceTurn, unitAt, reachableTiles, rangeTiles,
   attackTargets, healTargets, canStrike, previewAttack, applyMove, applyAttack,
-  applyHeal, applyWait, checkWinner, isFlooded,
+  applyHeal, applyWait, checkWinner, isFlooded, heightAt,
 } from './engine.js';
 import { planUnitAction } from './ai.js';
-import { drawScene } from './render.js';
+import { drawScene, tileCenter } from './render.js';
 import { buildScene } from './scenes.js';
 import { attachInput } from './input.js';
 import {
   unlockAudio, playMoveSound, playHitSound, playKillSound, playMissSound,
-  playHealSound, playTideSound, playSelectSound, playEndSound,
+  playHealSound, playTideSound, playSelectSound, playEndSound, playSplashSound,
+  toggleMuted,
 } from './audio.js';
+import {
+  createEffects, updateEffects, addTrauma, flashUnit, lungeUnit, burst,
+  startSurge, startBanner,
+} from './effects.js';
 
 const params = new URLSearchParams(window.location.search);
 const seed = Number(params.get('seed') ?? 7) || 7;
@@ -35,8 +40,9 @@ let autoplaySteps = 0;
 const view = {
   time: 24, hoverTile: null, cursorTile: null, moveTiles: [], rangeTiles: [],
   targetTiles: [], inspectedUnit: null, preview: null, hint: '', buttons: [],
-  floaters: [], isPlayerTurn: false,
+  floaters: [], isPlayerTurn: false, fx: createEffects(),
 };
+let endFxFired = false;
 
 function announce(text) { statusEl.textContent = text; }
 
@@ -94,6 +100,37 @@ function soundForEvent(event) {
   else if (event.kind === 'heal') playHealSound();
 }
 
+// The feel bundle for one resolved action, fired together so the blow
+// reads in ~100 ms: sound (above) plus the attacker's lunge, the target's
+// white flash, a burst of pixel sparks and trauma by tier — medium for a
+// hit, large for a kill, a whisper for a miss or a mend. All of it lives
+// in effects.js and changes nothing the engine decided.
+function feedbackForEvent(event, attacker, target) {
+  soundForEvent(event);
+  if (!event || !target) return;
+  const c = tileCenter(target.x, target.y);
+  if (event.kind === 'hit' || event.kind === 'kill') {
+    if (attacker) lungeUnit(view.fx, attacker, target);
+    flashUnit(view.fx, target.id);
+    burst(view.fx, c.x, c.y - 6, {
+      count: event.kind === 'kill' ? 22 : 9,
+      color: event.kind === 'kill' ? '#ffd94d' : '#ffb59d',
+      speed: event.kind === 'kill' ? 3.6 : 2.6, size: 4, life: 28,
+    });
+    addTrauma(view.fx, event.kind === 'kill' ? 0.55 : 0.3);
+  } else if (event.kind === 'heal') {
+    burst(view.fx, c.x, c.y - 10, { count: 8, color: '#a8f5b0', speed: 1.4, size: 3, gravity: -0.04, life: 30 });
+  } else if (event.kind === 'miss') {
+    burst(view.fx, c.x, c.y - 14, { count: 4, color: '#cfd8e3', speed: 1.8, size: 3, gravity: 0.02, life: 18 });
+  }
+}
+
+// A scuff of rock dust where a unit steps off — the small tier.
+function dustForMove(unit) {
+  const c = tileCenter(unit.x, unit.y);
+  burst(view.fx, c.x, c.y + 20, { count: 4, color: '#d8c9a3', speed: 1.1, size: 3, gravity: 0.03, life: 16 });
+}
+
 function afterAdvance() {
   inspectedOverride = null;
   const unit = currentUnit();
@@ -102,6 +139,15 @@ function afterAdvance() {
       ? `VICTORY — the light holds. The storm was scattered in round ${state.round}.`
       : `DEFEAT — the light goes out in round ${state.round}.`);
     playEndSound(state.winner === 'keepers');
+    if (!endFxFired) {
+      endFxFired = true;
+      startBanner(view.fx);
+      addTrauma(view.fx, state.winner === 'keepers' ? 0.25 : 0.5);
+      if (state.winner === 'keepers') {
+        const lamp = tileCenter(3, 0);
+        burst(view.fx, lamp.x, lamp.y - 20, { count: 30, color: '#ffd94d', speed: 3.4, size: 4, gravity: 0.05, life: 44 });
+      }
+    }
     refreshView();
     return;
   }
@@ -116,7 +162,20 @@ function afterAdvance() {
 function advanceWithTideWatch() {
   const before = state.tideStage;
   advanceTurn(state);
-  if (state.tideStage > before) playTideSound();
+  if (state.tideStage > before) {
+    playTideSound();
+    playSplashSound();
+    startSurge(view.fx);
+    addTrauma(view.fx, 0.32);
+    // Spray off every unit the new band of sea just caught.
+    for (const u of state.units) {
+      if (u.alive && isFlooded(state, u.x, u.y) && heightAt(state, u.x, u.y) === state.tideStage - 1) {
+        const c = tileCenter(u.x, u.y);
+        burst(view.fx, c.x, c.y + 14, { count: 10, color: '#9fd4f5', speed: 2.2, size: 4, gravity: 0.16, life: 26 });
+        flashUnit(view.fx, u.id);
+      }
+    }
+  }
   afterAdvance();
 }
 
@@ -136,7 +195,7 @@ function scheduleAiTurn() {
     const unit = currentUnit();
     if (!unit || state.winner) { busy = false; afterAdvance(); return; }
     const plan = planUnitAction(state, unit);
-    if (plan.moveTo) { applyMove(state, unit, plan.moveTo.x, plan.moveTo.y); playMoveSound(); }
+    if (plan.moveTo) { applyMove(state, unit, plan.moveTo.x, plan.moveTo.y); playMoveSound(); dustForMove(unit); }
     refreshView();
     window.setTimeout(() => {
       let event = null;
@@ -150,7 +209,7 @@ function scheduleAiTurn() {
       }
       if (!event) event = applyWait(state, unit);
       floaterForEvent(event, target);
-      soundForEvent(event);
+      feedbackForEvent(event, unit, target);
       checkWinner(state);
       busy = false;
       autoplaySteps += 1;
@@ -164,7 +223,7 @@ function playerAttack(target) {
   const unit = currentUnit();
   const event = applyAttack(state, unit, target);
   floaterForEvent(event, target);
-  soundForEvent(event);
+  feedbackForEvent(event, unit, target);
   checkWinner(state);
   if (state.winner) { afterAdvance(); return; }
   finishUnitTurn(480);
@@ -174,7 +233,7 @@ function playerHeal(target) {
   const unit = currentUnit();
   const event = applyHeal(state, unit, target);
   floaterForEvent(event, target);
-  soundForEvent(event);
+  feedbackForEvent(event, unit, target);
   finishUnitTurn(480);
 }
 
@@ -199,6 +258,7 @@ function pressTile(tile) {
   if (!unit.hasMoved && view.moveTiles.some((t) => t.x === tile.x && t.y === tile.y)) {
     applyMove(state, unit, tile.x, tile.y);
     playMoveSound();
+    dustForMove(unit);
     inspectedOverride = null;
     refreshView();
     return;
@@ -229,6 +289,8 @@ function restartGame() {
   busy = false;
   autoplaySteps = 0;
   view.floaters = [];
+  view.fx = createEffects();
+  endFxFired = false;
   const unit = currentUnit();
   if (unit) view.cursorTile = { x: unit.x, y: unit.y };
   announce('A new watch begins. The storm reaches the rock.');
@@ -240,6 +302,11 @@ function restartGame() {
 function handleKey(key) {
   const unit = currentUnit();
   if (key === 'r' || key === 'R') { restartGame(); return true; }
+  if (key === 'm' || key === 'M') {
+    unlockAudio();
+    announce(toggleMuted() ? 'Sound off.' : 'Sound on.');
+    return true;
+  }
   if (!view.cursorTile && unit) view.cursorTile = { x: unit.x, y: unit.y };
   const cur = view.cursorTile ?? { x: 0, y: 0 };
   if (key === 'ArrowLeft') view.cursorTile = { x: Math.max(0, cur.x - 1), y: cur.y };
@@ -311,11 +378,14 @@ if (!sceneName) announce('The storm reaches the rock. A keeper to move: click a 
 window.__tideline = { get state() { return state; }, view };
 
 function frame() {
-  if (!frozenFrame) {
-    view.time += 1;
-    for (const f of view.floaters) f.age += 1;
-    view.floaters = view.floaters.filter((f) => f.age <= 60);
-  }
+  if (!frozenFrame) view.time += 1;
+  // Effects and floaters age even in frozen-frame scenes: view.time is
+  // what a screenshot scene pins (sprite bob, tide pulse), while the feel
+  // layer — a banner landing, a floater rising — must still play out in
+  // the playtest driver, whose frame is frozen the same way.
+  updateEffects(view.fx);
+  for (const f of view.floaters) f.age += 1;
+  view.floaters = view.floaters.filter((f) => f.age <= 60);
   drawScene(ctx, state, view);
   window.requestAnimationFrame(frame);
 }
