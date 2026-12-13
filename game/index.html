@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tideline Keepers — a turn-based tactics game of rock and tide</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0d2438; min-height: 100%; }
+  body { display: flex; align-items: flex-start; justify-content: center; }
+  #game { display: block; width: min(100vw, 1200px); height: auto; touch-action: none; cursor: pointer; }
+  /* Read aloud, never shown: the status line screen readers announce. */
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1200" height="760" aria-label="Tideline Keepers: four lighthouse keepers defend an 8 by 8 rock grid against six storm spirits while the tide floods the low tiles"></canvas>
+<p id="status" role="status" aria-live="polite"></p>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
